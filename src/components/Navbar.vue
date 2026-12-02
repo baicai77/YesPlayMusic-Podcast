@@ -242,25 +242,25 @@ nav.has-custom-titlebar {
 }
 
 .navigation-links {
-  flex: 1;
+  flex: 0 1 auto;
   display: flex;
+  align-items: center;
   justify-content: center;
+  gap: 6px;
   text-transform: uppercase;
   user-select: none;
   a {
     -webkit-app-region: no-drag;
-    font-size: 18px;
+    white-space: nowrap;
+    flex-shrink: 0;
+    font-size: 16px;
     font-weight: 700;
     text-decoration: none;
-    border-radius: 6px;
-    padding: 6px 10px;
+    border-radius: 8px;
+    padding: 6px 12px;
     color: var(--color-text);
     transition: 0.2s;
     -webkit-user-drag: none;
-    margin: {
-      right: 12px;
-      left: 12px;
-    }
     &:hover {
       background: var(--color-secondary-bg-for-transparent);
     }

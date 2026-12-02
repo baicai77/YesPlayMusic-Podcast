@@ -111,6 +111,7 @@ function createLibrary(directory) {
       name: book.name,
       encoding: book.encoding,
       opened: book.opened,
+      size: book.identity ? book.identity.size : null,
       chapterCount: index ? index.chapters.length : null,
       indexing: !!(index && index.pending),
       indexError: index && index.error,
@@ -121,6 +122,7 @@ function createLibrary(directory) {
   const pages = new Map();
   const tickets = new Map();
   const neighbors = new Map();
+  const peeked = new Map();
   let lastSpeechBook;
   function sectionAt(chapters, at) {
     let low = 0;
@@ -305,6 +307,50 @@ function createLibrary(directory) {
         throw new Error('朗读片段已失效');
       return segment.text;
     },
+    peekText(id, start) {
+      const text = peeked.get(`${id}:${start}`);
+      if (typeof text !== 'string' || !text.trim())
+        throw new Error('预加载片段已失效');
+      return text;
+    },
+    peekSpeech: serial(async (id, offset, count = 3) => {
+      const book = get(id);
+      indexBook(book);
+      const { chapters } = indexes.get(id);
+      const limit = Math.min(Math.max(1, Number(count) || 3), 5);
+      if (
+        !Number.isSafeInteger(offset) ||
+        offset < book.start ||
+        offset >= book.identity.size
+      )
+        return [];
+      return source(book.file, async (handle, identity) => {
+        verify(book, identity);
+        function sectionEnd(pos) {
+          const next = chapters[sectionAt(chapters, pos) + 1];
+          return next ? next.start : identity.size;
+        }
+        const results = [];
+        let cursor = offset;
+        while (cursor < identity.size && results.length < limit) {
+          const part = await speechChunk(
+            handle,
+            cursor,
+            sectionEnd(cursor),
+            book.encoding
+          );
+          if (part.text.trim()) {
+            const key = `${id}:${cursor}`;
+            peeked.set(key, part.text);
+            if (peeked.size > 32) peeked.delete(peeked.keys().next().value);
+            results.push({ start: cursor, next: part.next });
+          }
+          if (part.next <= cursor) break;
+          cursor = part.next;
+        }
+        return results;
+      });
+    }),
     speech: serial(getSpeech),
     speechPage: serial(async (id, ticket) => {
       const book = get(id);

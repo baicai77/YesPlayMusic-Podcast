@@ -140,10 +140,13 @@ export default class {
         changed: state => this._updateBookMedia(state),
         preferences: {
           rate: Number(localStorage.getItem('audiobook.rate')),
+          provider: localStorage.getItem('audiobook.provider') || 'edge',
           voice: localStorage.getItem('audiobook.voice'),
           favorites: savedVoiceFavorites(),
           save: values => {
             localStorage.setItem('audiobook.rate', values.rate);
+            if (values.provider)
+              localStorage.setItem('audiobook.provider', values.provider);
             if (values.voice)
               localStorage.setItem('audiobook.voice', values.voice);
             localStorage.setItem(

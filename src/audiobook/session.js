@@ -8,8 +8,9 @@ function createSession({ request, engine, claim, changed, preferences }) {
     phase: 'paused',
     error: '',
     voices: [],
+    edgeVoices: [],
     onlineVoices: [],
-    provider: 'local',
+    provider: preferences.provider || 'local',
     favorites: preferences.favorites || [],
     rate: preferences.rate || 1,
     voice: preferences.voice || '',
@@ -36,10 +37,27 @@ function createSession({ request, engine, claim, changed, preferences }) {
   const fail = (mark, error) => {
     if (mark !== generation) return;
     invalidate();
-    state.error = error.message;
+    state.error = (
+      error && error.message ? error.message : String(error)
+    ).replace(/^Error invoking remote method '[^']+': Error: /, '');
     phase('error');
   };
+  const providerOf = voice =>
+    voice.provider || (voice.online ? 'online' : 'local');
   const getVoice = async mark => {
+    if (state.provider === 'edge') {
+      if (!state.edgeVoices.length) {
+        const list = await request('edgeVoices');
+        if (mark !== generation) return null;
+        state.edgeVoices = (list || []).map(v => ({ ...v, provider: 'edge' }));
+      }
+      if (!state.edgeVoices.length)
+        throw new Error('未获取到免费神经语音，请检查网络或切换本机音色。');
+      const voice =
+        state.edgeVoices.find(v => v.id === state.voice) || state.edgeVoices[0];
+      state.voice = voice.id;
+      return voice;
+    }
     if (state.provider === 'online') {
       const voice = state.onlineVoices.find(v => v.id === state.voice);
       if (!voice) throw new Error('未选在线音色，请重新连接或切换本机。');
@@ -50,7 +68,7 @@ function createSession({ request, engine, claim, changed, preferences }) {
     state.voices = voices;
     if (!state.voices.length)
       throw new Error(
-        '未找到本机中文语音。请在 Windows 设置中安装中文语音后重试。'
+        '未找到本机中文语音。请在 Windows 设置中安装中文语音，或切换至免费神经语音。'
       );
     const voice =
       state.voices.find(v => v.id === state.voice) || state.voices[0];
@@ -81,6 +99,26 @@ function createSession({ request, engine, claim, changed, preferences }) {
       const voice = await getVoice(mark);
       if (!voice) return;
       let started = false;
+      const prefetchNext = () => {
+        if (
+          typeof engine.prefetch !== 'function' ||
+          voice.provider !== 'edge' ||
+          segment.next == null
+        )
+          return;
+        request('peekSpeech', book.id, segment.next, 3)
+          .then(upcoming => {
+            if (mark !== generation || !Array.isArray(upcoming)) return;
+            for (const item of upcoming) {
+              engine.prefetch(voice, state, {
+                book: book.id,
+                start: item.start,
+              });
+            }
+          })
+          .catch(() => {});
+      };
+      prefetchNext();
       cancel = engine.speak(
         segment.text,
         voice,
@@ -103,7 +141,7 @@ function createSession({ request, engine, claim, changed, preferences }) {
             fail(mark, error);
           },
         },
-        { book: book.id, ticket: segment.ticket }
+        { book: book.id, ticket: segment.ticket, start: segment.start }
       );
     } catch (error) {
       fail(mark, error);
@@ -122,7 +160,8 @@ function createSession({ request, engine, claim, changed, preferences }) {
   function save() {
     preferences.save({
       rate: state.rate,
-      voice: state.provider === 'local' ? state.voice : null,
+      provider: state.provider === 'online' ? null : state.provider,
+      voice: state.provider === 'online' ? null : state.voice,
       favorites: state.favorites,
     });
   }
@@ -131,21 +170,31 @@ function createSession({ request, engine, claim, changed, preferences }) {
     async loadLocal() {
       state.voices = await engine.voices();
     },
+    async loadEdge() {
+      const list = await request('edgeVoices');
+      state.edgeVoices = (list || []).map(v => ({ ...v, provider: 'edge' }));
+      return state.edgeVoices;
+    },
     setOnline(voices) {
-      state.onlineVoices = voices.map(v => ({ ...v, online: true }));
+      state.onlineVoices = voices.map(v => ({
+        ...v,
+        online: true,
+        provider: 'online',
+      }));
     },
     selectVoice(voice) {
-      const provider = voice.online ? 'online' : 'local';
+      const provider = providerOf(voice);
       if (provider === state.provider && voice.id === state.voice) return;
       state.provider = provider;
       state.voice = voice.id;
+      if (typeof engine.clearPrefetch === 'function') engine.clearPrefetch();
       save();
       if (moving()) return run(state.book, target);
       if (state.preview) pause();
       changed(state);
     },
     favorite(voice) {
-      const key = `${voice.online ? 'online' : 'local'}:${voice.id}`;
+      const key = `${providerOf(voice)}:${voice.id}`;
       state.favorites = state.favorites.includes(key)
         ? state.favorites.filter(id => id !== key)
         : [...state.favorites, key];
@@ -169,6 +218,7 @@ function createSession({ request, engine, claim, changed, preferences }) {
     },
     leave() {
       invalidate();
+      if (typeof engine.clearPrefetch === 'function') engine.clearPrefetch();
       state.active = false;
       phase('paused');
     },
@@ -194,6 +244,8 @@ function createSession({ request, engine, claim, changed, preferences }) {
       if (key === 'voice' && !state.voices.some(v => v.id === value)) return;
       if (!['rate', 'volume', 'voice'].includes(key)) return;
       state[key] = value;
+      if (key === 'rate' && typeof engine.clearPrefetch === 'function')
+        engine.clearPrefetch();
       if (key !== 'volume') save();
       if (state.active && state.book && moving())
         return run(state.book, target);

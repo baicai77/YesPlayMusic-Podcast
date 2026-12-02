@@ -2,10 +2,12 @@ import { app, dialog, ipcMain } from 'electron';
 import path from 'path';
 import { createLibrary } from './library';
 import { createAzureSpeech, SAMPLE } from './azureSpeech';
+import { createEdgeSpeech } from './edgeSpeech';
 
 export function registerAudiobook(window) {
   let library;
   const online = createAzureSpeech();
+  const edge = createEdgeSpeech();
   const allowed = new Set([
     'list',
     'open',
@@ -14,6 +16,7 @@ export function registerAudiobook(window) {
     'rebuild',
     'remove',
     'speech',
+    'peekSpeech',
     'speechPage',
     'markSpeech',
   ]);
@@ -31,6 +34,27 @@ export function registerAudiobook(window) {
       throw new Error('当前页面不能访问听书书架');
     if (!library)
       library = createLibrary(path.join(app.getPath('userData'), 'audiobook'));
+    if (operation === 'edgeVoices') return edge.listVoices();
+    if (operation === 'edgeCancel') return edge.cancel(args[0]);
+    if (operation === 'edgeSpeak') {
+      const [id, voice, rate, context] = args;
+      const text =
+        context === 'preview'
+          ? SAMPLE
+          : library.speechText(
+              context && context.book,
+              context && context.ticket
+            );
+      return edge.synthesize(id, voice, text, rate);
+    }
+    if (operation === 'edgePrefetch') {
+      const [id, voice, rate, context] = args;
+      const text = library.peekText(
+        context && context.book,
+        context && context.start
+      );
+      return edge.synthesize(id, voice, text, rate);
+    }
     if (operation === 'onlineEnable') return online.enable(...args);
     if (operation === 'onlineDisable') return online.disable();
     if (operation === 'onlineCancel') return online.cancel(args[0]);
@@ -70,12 +94,14 @@ export function registerAudiobook(window) {
     event.preventDefault();
     quitting = true;
     online.disable();
+    edge.disable();
     window.webContents.send('stopAudiobookForQuit');
     library.flush().finally(() => app.quit());
   };
   app.on('before-quit', flush);
   window.once('closed', () => {
     online.disable();
+    edge.disable();
     app.removeListener('before-quit', flush);
     ipcMain.removeHandler('audiobook');
   });
