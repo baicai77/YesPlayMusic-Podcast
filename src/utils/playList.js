@@ -12,11 +12,15 @@ export function hasListSource() {
 }
 
 export function goToListSource() {
-  router.push({ path: getListSourcePath() });
+  router.push(getListSourcePath());
 }
 
 export function getListSourcePath() {
-  if (state.player.playlistSource.id === state.data.likedSongPlaylistID) {
+  if (state.player.currentTrack?.localPodcast) {
+    return '/podcast?tab=rss';
+  } else if (
+    state.player.playlistSource.id === state.data.likedSongPlaylistID
+  ) {
     return '/library/liked-songs';
   } else if (state.player.playlistSource.type === 'url') {
     return state.player.playlistSource.id;

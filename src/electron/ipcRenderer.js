@@ -31,38 +31,25 @@ export function ipcRenderer(vueInstance) {
     self.$refs.navbar.inputFocus = true;
   });
 
-  ipcRenderer.on('play', () => {
-    player.playOrPause();
-  });
+  ipcRenderer.on('play', () => player.mediaCommand('toggle'));
+  ipcRenderer.on('next', () => player.mediaCommand('next'));
+  ipcRenderer.on('previous', () => player.mediaCommand('previous'));
 
-  ipcRenderer.on('next', () => {
-    if (player.isPersonalFM) {
-      player.playNextFMTrack();
-    } else {
-      player.playNextTrack();
-    }
-  });
-
-  ipcRenderer.on('previous', () => {
-    player.playPrevTrack();
-  });
-
-  ipcRenderer.on('increaseVolume', () => {
-    if (player.volume + 0.1 >= 1) {
-      return (player.volume = 1);
-    }
-    player.volume += 0.1;
-  });
-
-  ipcRenderer.on('decreaseVolume', () => {
-    if (player.volume - 0.1 <= 0) {
-      return (player.volume = 0);
-    }
-    player.volume -= 0.1;
-  });
+  function changeVolume(delta) {
+    const book = player.audiobookState;
+    const volume = Math.max(
+      0,
+      Math.min(1, (book?.active ? book.volume : player.volume) + delta)
+    );
+    if (book?.active) player.audiobook.configure('volume', volume);
+    else player.volume = volume;
+  }
+  ipcRenderer.on('increaseVolume', () => changeVolume(0.1));
+  ipcRenderer.on('decreaseVolume', () => changeVolume(-0.1));
 
   ipcRenderer.on('like', () => {
-    store.dispatch('likeATrack', player.currentTrack.id);
+    if (!player.audiobookState?.active)
+      store.dispatch('likeATrack', player.currentTrack.id);
   });
 
   ipcRenderer.on('repeat', () => {

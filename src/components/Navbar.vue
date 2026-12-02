@@ -26,6 +26,12 @@
           >播客</router-link
         >
         <router-link
+          v-if="showAudiobook"
+          to="/audiobook"
+          :class="{ active: $route.path.startsWith('/audiobook') }"
+          >听书</router-link
+        >
+        <router-link
           to="/library"
           :class="{ active: $route.name === 'library' }"
           >{{ $t('nav.library') }}</router-link
@@ -111,6 +117,9 @@ export default {
   },
   computed: {
     ...mapState(['settings', 'data']),
+    showAudiobook() {
+      return process.env.IS_ELECTRON && process.platform === 'win32';
+    },
     isLooseLoggedIn() {
       return isLooseLoggedIn();
     },

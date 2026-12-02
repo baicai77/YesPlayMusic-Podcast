@@ -33,6 +33,8 @@ import expressProxy from 'express-http-proxy';
 import Store from 'electron-store';
 import { createMpris, createDbus } from '@/electron/mpris';
 import { spawn } from 'child_process';
+import { maybeRunPackagedVoiceProbe } from './audiobook/packagedVoiceProbe';
+import { registerAudiobook } from './audiobook/ipc';
 const clc = require('cli-color');
 const log = text => {
   console.log(`${clc.blueBright('[background.js]')} ${text}`);
@@ -304,6 +306,7 @@ class Background {
     this.window.on('close', e => {
       log('window close event');
 
+      if (isWindows && this.quitting) return;
       if (isLinux) {
         closeOnLinux(e, this.window, this.store);
       } else if (isMac) {
@@ -398,6 +401,7 @@ class Background {
 
       // init ipcMain
       initIpcMain(this.window, this.store, this.trayEventEmitter);
+      if (isWindows) registerAudiobook(this.window);
 
       // set proxy
       const proxyRules = this.store.get('proxy');
@@ -465,6 +469,7 @@ class Background {
     });
 
     app.on('before-quit', () => {
+      this.quitting = true;
       this.willQuitApp = true;
     });
 
@@ -491,4 +496,4 @@ class Background {
   }
 }
 
-new Background();
+if (!maybeRunPackagedVoiceProbe()) new Background();

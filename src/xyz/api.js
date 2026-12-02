@@ -119,11 +119,21 @@ async function getSubscriptionUpdates(token) {
   return response.data;
 }
 
+function requireParam(value, message) {
+  if (typeof value !== 'string' || !value.trim()) {
+    const error = new Error(message);
+    error.status = 400;
+    throw error;
+  }
+  return value.trim();
+}
+
 /**
  * 播客详情
  */
 async function getPodcastDetail(token, pid) {
-  const url = `${BASE_URL}/v1/podcast/get?pid=${encodeURIComponent(pid)}`;
+  const validPid = requireParam(pid, '缺少有效的播客节目 ID');
+  const url = `${BASE_URL}/v1/podcast/get?pid=${encodeURIComponent(validPid)}`;
   const response = await axios.get(url, { headers: getHeaders(token) });
   return response.data;
 }
@@ -146,7 +156,8 @@ async function getEpisodeList(
  * 单集详情
  */
 async function getEpisodeDetail(token, eid) {
-  const url = `${BASE_URL}/v1/episode/get?eid=${encodeURIComponent(eid)}`;
+  const validEid = requireParam(eid, '缺少有效的单集 ID');
+  const url = `${BASE_URL}/v1/episode/get?eid=${encodeURIComponent(validEid)}`;
   const response = await axios.get(url, { headers: getHeaders(token) });
   return response.data;
 }
@@ -230,10 +241,11 @@ async function getTopList(token, rankingType = 'HOT') {
 /**
  * 搜索 (播客、单集)
  */
-async function search(token, { keyword, type = 'ALL', limit = 20 }) {
+async function search(token, { keyword, type = 'ALL', limit = 20 } = {}) {
+  const validKeyword = requireParam(keyword, '请输入搜索关键词');
   const url = `${BASE_URL}/v1/search/create`;
   const body = {
-    keyword,
+    keyword: validKeyword,
     type,
     limit,
     sourcePageName: '4',
@@ -302,7 +314,8 @@ async function getPlayedHistory(token, { limit = 20, loadMoreKey } = {}) {
  * 个人主页与用户统计数据
  */
 async function getUserProfile(token, uid) {
-  const url = `${BASE_URL}/v1/profile/get?uid=${encodeURIComponent(uid)}`;
+  const validUid = requireParam(uid, '缺少有效的用户 ID');
+  const url = `${BASE_URL}/v1/profile/get?uid=${encodeURIComponent(validUid)}`;
   const response = await axios.get(url, { headers: getHeaders(token) });
   return response.data;
 }

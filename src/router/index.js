@@ -148,6 +148,21 @@ const routes = [
   },
 ];
 
+if (process.env.IS_ELECTRON && process.platform === 'win32') {
+  routes.push(
+    {
+      path: '/audiobook',
+      name: 'audiobookShelf',
+      component: () => import('@/views/audiobookShelf.vue'),
+    },
+    {
+      path: '/audiobook/:id',
+      name: 'audiobookReader',
+      component: () => import('@/views/audiobookReader.vue'),
+    }
+  );
+}
+
 const router = new VueRouter({
   mode: process.env.IS_ELECTRON ? 'hash' : 'history',
   routes,

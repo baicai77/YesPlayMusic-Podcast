@@ -1,5 +1,11 @@
 <template>
-  <div class="player" @click="handleClick" @mousedown="handleMouseDown">
+  <div
+    v-if="player.audiobookState && player.audiobookState.active"
+    class="player book-player"
+  >
+    <AudiobookControls />
+  </div>
+  <div v-else class="player" @click="handleClick" @mousedown="handleMouseDown">
     <div
       class="progress-bar"
       :class="{
@@ -48,7 +54,7 @@
               </span>
             </div>
           </div>
-          <div class="like-button">
+          <div v-if="!player.isPodcast" class="like-button">
             <button-icon
               :title="
                 player.isCurrentTrackLiked
@@ -213,10 +219,12 @@ import ButtonIcon from '@/components/ButtonIcon.vue';
 import VueSlider from 'vue-slider-component';
 import { goToListSource, hasListSource } from '@/utils/playList';
 import { formatTrackTime } from '@/utils/common';
+import AudiobookControls from './AudiobookControls.vue';
 
 export default {
   name: 'Player',
   components: {
+    AudiobookControls,
     ButtonIcon,
     VueSlider,
   },
@@ -247,13 +255,6 @@ export default {
         : '';
     },
   },
-  mounted() {
-    this.setupMediaControls();
-    window.addEventListener('keydown', this.handleKeydown);
-  },
-  beforeDestroy() {
-    window.removeEventListener('keydown', this.handleKeydown);
-  },
   methods: {
     ...mapMutations(['toggleLyrics']),
     ...mapActions(['showToast', 'likeATrack']),
@@ -266,17 +267,13 @@ export default {
       this.mouseDownTarget = event.target;
     },
     playPrevTrack() {
-      this.player.playPrevTrack();
+      this.player.mediaCommand('previous');
     },
     playOrPause() {
-      this.player.playOrPause();
+      this.player.mediaCommand('toggle');
     },
     playNextTrack() {
-      if (this.player.isPersonalFM) {
-        this.player.playNextFMTrack();
-      } else {
-        this.player.playNextTrack();
-      }
+      this.player.mediaCommand('next');
     },
     goToNextTracksPage() {
       if (this.player.isPersonalFM) return;
@@ -323,6 +320,18 @@ export default {
       this.$router.push({ path: '/album/' + this.player.currentTrack.al.id });
     },
     goToArtist(id) {
+      if (this.player.currentTrack.localPodcast) {
+        this.$router.push({ name: 'podcastHome', query: { tab: 'rss' } });
+        return;
+      }
+      if (this.player.isPodcast) {
+        const pid =
+          this.player.currentTrack.pid || this.player.playlistSource?.id;
+        if (pid) {
+          this.$router.push({ path: '/podcast/' + pid });
+          return;
+        }
+      }
       this.$router.push({ path: '/artist/' + id });
     },
     moveToFMTrash() {
@@ -339,39 +348,6 @@ export default {
     },
     mute() {
       this.player.mute();
-    },
-
-    setupMediaControls() {
-      if ('mediaSession' in navigator) {
-        navigator.mediaSession.setActionHandler('play', () => {
-          this.playOrPause();
-        });
-        navigator.mediaSession.setActionHandler('pause', () => {
-          this.playOrPause();
-        });
-        navigator.mediaSession.setActionHandler('previoustrack', () => {
-          this.playPrevTrack();
-        });
-        navigator.mediaSession.setActionHandler('nexttrack', () => {
-          this.playNextTrack();
-        });
-      }
-    },
-
-    handleKeydown(event) {
-      switch (event.code) {
-        case 'MediaPlayPause':
-          this.playOrPause();
-          break;
-        case 'MediaTrackPrevious':
-          this.playPrevTrack();
-          break;
-        case 'MediaTrackNext':
-          this.playNextTrack();
-          break;
-        default:
-          break;
-      }
     },
   },
 };

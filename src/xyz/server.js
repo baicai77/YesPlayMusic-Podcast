@@ -11,6 +11,7 @@ const { retryDeadline, retrySeconds } = require('./rateLimit');
 let cooldownUntil = 0;
 let activeRequests = 0;
 const queuedRequests = new Set();
+const maxQueuedRequests = 64;
 
 function rejectDuringCooldown(res) {
   const wait = retrySeconds(cooldownUntil);
@@ -35,6 +36,15 @@ const router = express.Router();
 router.use(express.json());
 router.use((req, res, next) => {
   if (rejectDuringCooldown(res)) return;
+  if (
+    activeRequests >= upstreamConcurrency &&
+    queuedRequests.size >= maxQueuedRequests
+  ) {
+    return res.status(503).json({
+      code: 503,
+      error: { message: '本地代理请求队列已满，请稍后重试' },
+    });
+  }
   const source = CancelToken.source();
   const scope = { cancelToken: source.token, timedOut: false };
   let active = false;
@@ -73,20 +83,17 @@ router.use((req, res, next) => {
 });
 
 function getToken(req) {
-  return (
-    req.headers['x-jike-access-token'] ||
-    req.body?.token ||
-    req.query?.token ||
-    ''
-  );
+  return req.headers['x-jike-access-token'] || req.body?.token || '';
 }
 
 // 统一错误处理
 function handleResponse(promise, res) {
   const scope = upstreamRequestScope.getStore();
+  const canRespond = () =>
+    !res.destroyed && !res.writableEnded && !res.headersSent;
   promise
     .then(data => {
-      if (!res.destroyed) res.json({ code: 200, data });
+      if (canRespond()) res.json({ code: 200, data });
     })
     .catch(err => {
       const upstreamStatus = err.response?.status;
@@ -98,7 +105,7 @@ function handleResponse(promise, res) {
       if (status === 429) {
         cooldownUntil = Math.max(cooldownUntil, retryDeadline(retryAfter));
       }
-      if (res.destroyed) return;
+      if (!canRespond()) return;
       if (status === 429) {
         res.set('Retry-After', String(retrySeconds(cooldownUntil)));
       }

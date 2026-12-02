@@ -63,6 +63,7 @@ import {
   parseFeed,
   publicEpisodeTrack,
   readPublicFeeds,
+  removePublicFeedProgress,
   savePublicFeeds,
 } from '@/xyz/rss';
 
@@ -78,11 +79,12 @@ export default {
     };
   },
   methods: {
-    addUrl() {
-      return this.loadUrl(this.url);
+    async addUrl() {
+      const ok = await this.loadUrl(this.url);
+      if (ok) this.url = '';
     },
     async loadUrl(url) {
-      await this.addFeed(() => fetchPublicFeed(url));
+      return this.addFeed(() => fetchPublicFeed(url));
     },
     async importFile(event) {
       const file = event.target.files[0];
@@ -103,11 +105,13 @@ export default {
         const next = readPublicFeeds().filter(item => item.key !== feed.key);
         this.persist([feed, ...next]);
         this.notice = `已保存「${feed.title}」`;
+        return true;
       } catch (error) {
         this.error =
           error.name === 'QuotaExceededError'
             ? '本地存储已满，请移除不再收听的订阅'
             : error.message;
+        return false;
       } finally {
         this.busy = false;
       }
@@ -119,6 +123,7 @@ export default {
     removeFeed(feed) {
       try {
         this.persist(readPublicFeeds().filter(item => item.key !== feed.key));
+        removePublicFeedProgress(feed);
         this.error = '';
         this.notice = `已移除「${feed.title}」`;
       } catch {

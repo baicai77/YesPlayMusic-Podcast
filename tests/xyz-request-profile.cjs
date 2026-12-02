@@ -43,8 +43,10 @@ async function main() {
   let queuedRequest;
   let onEnqueue;
   const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  let lastToken = null;
   const xyzApi = {
-    getDiscovery: async () => {
+    getDiscovery: async token => {
+      lastToken = token;
       upstreamCalls++;
       if (queuedRequest) return queuedRequest(upstreamRequestScope.getStore());
       throw upstreamError;
@@ -169,8 +171,17 @@ async function main() {
     assert.equal((await proxyRequest()).status, 429);
     assert.equal(upstreamCalls, initialCalls + 1);
     now += 5000;
+    upstreamError = { response: { status: 429, headers: { 'retry-after': '86400' } } };
+    assert.equal((await proxyRequest()).headers['retry-after'], '300');
+    now += 300000;
     upstreamError = { code: 'ECONNABORTED' };
     assert.equal((await proxyRequest()).status, 504);
+    await axios.post(
+      `${url}/xyz/discovery?token=leak-token`,
+      {},
+      { proxy: false, timeout: 2000, validateStatus: () => true }
+    );
+    assert.equal(lastToken, '', 'URL query token must not be accepted');
     upstreamError = {
       response: { status: 302, headers: { location: '/echo' } },
     };

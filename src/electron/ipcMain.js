@@ -62,8 +62,8 @@ const exitAskWithoutMac = (e, win) => {
         win.hide(); //调用 最小化实例方法
       } else if (result.response === 1) {
         win = null;
-        //app.quit();
-        app.exit(); //exit()直接关闭客户端，不会执行quit();
+        if (process.platform === 'win32') app.quit();
+        else app.exit();
       }
     })
     .catch(err => {
@@ -207,7 +207,8 @@ export function initIpcMain(win, store, trayEventEmitter) {
       if (closeOpt === 'exit') {
         win = null;
         //app.quit();
-        app.exit(); //exit()直接关闭客户端，不会执行quit();
+        if (process.platform === 'win32') app.quit();
+        else app.exit();
       } else if (closeOpt === 'minimizeToTray') {
         e.preventDefault();
         win.hide();

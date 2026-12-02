@@ -11,6 +11,18 @@ import { isCreateMpris, isCreateTray } from '@/utils/platform';
 import { Howl, Howler } from 'howler';
 import shuffle from 'lodash/shuffle';
 import { decode as base642Buffer } from '@/utils/base64';
+import { createSession } from '../audiobook/session';
+import { createLocalSpeech } from '../audiobook/localSpeech';
+import { addOnlinePlayback } from '../audiobook/onlinePlayback';
+
+function savedVoiceFavorites() {
+  try {
+    const value = JSON.parse(localStorage.getItem('audiobook.favorites'));
+    return Array.isArray(value) ? value.filter(v => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+}
 
 const PLAY_PAUSE_FADE_DURATION = 200;
 
@@ -39,6 +51,9 @@ const excludeSaveKeys = [
   '_playing',
   '_personalFMLoading',
   '_personalFMNextLoading',
+  'audiobookState',
+  '_mediaIntent',
+  '_parkedAudio',
 ];
 
 function setTitle(track) {
@@ -102,6 +117,50 @@ export default class {
       enumerable: false,
     });
 
+    if (ipcRenderer && process.platform === 'win32') {
+      const request = (operation, ...args) =>
+        ipcRenderer.invoke('audiobook', operation, ...args);
+      const session = createSession({
+        request,
+        engine: addOnlinePlayback(
+          createLocalSpeech(
+            window.speechSynthesis,
+            window.SpeechSynthesisUtterance
+          ),
+          request
+        ),
+        claim: () => {
+          const resume = this._howler?.playing();
+          this._yieldToAudiobook();
+          const intent = this._mediaIntent;
+          return () => {
+            if (resume && intent === this._mediaIntent) this.play();
+          };
+        },
+        changed: state => this._updateBookMedia(state),
+        preferences: {
+          rate: Number(localStorage.getItem('audiobook.rate')),
+          voice: localStorage.getItem('audiobook.voice'),
+          favorites: savedVoiceFavorites(),
+          save: values => {
+            localStorage.setItem('audiobook.rate', values.rate);
+            if (values.voice)
+              localStorage.setItem('audiobook.voice', values.voice);
+            localStorage.setItem(
+              'audiobook.favorites',
+              JSON.stringify(values.favorites)
+            );
+          },
+        },
+      });
+      Object.defineProperty(this, 'audiobook', { value: session });
+      this.audiobookState = session.state;
+      const stop = () => {
+        if (session.state.active) session.leave();
+      };
+      ipcRenderer.on('stopAudiobookForQuit', stop);
+      window.addEventListener('beforeunload', stop);
+    }
     // init
     this._init();
 
@@ -248,11 +307,12 @@ export default class {
 
     if (this._enabled) {
       // 恢复当前播放歌曲
-      this._replaceCurrentTrack(this.currentTrackID, false).then(() => {
+      this._replaceCurrentTrack(this.currentTrackID, false).then(replaced => {
+        if (!replaced) return;
         this._howler?.seek(localStorage.getItem('playerCurrentTrackTime') ?? 0);
       }); // update audio source and init howler
-      this._initMediaSession();
     }
+    this._initMediaSession();
 
     this._setIntervals();
 
@@ -268,6 +328,60 @@ export default class {
         return this._personalFMTrack;
       });
     }
+  }
+  _yieldToAudiobook() {
+    this._mediaIntent = (this._mediaIntent || 0) + 1;
+    this._trackRequest = (this._trackRequest || 0) + 1;
+    this._parkedAudio = this._howler;
+    this._syncPodcastProgress();
+    this._howler?.off('fade');
+    this._howler?.off('play');
+    this._howler?.pause();
+    this._setPlaying(false);
+    this._pauseDiscordPresence(this._currentTrack);
+  }
+  _claimMusic() {
+    this._mediaIntent = (this._mediaIntent || 0) + 1;
+    if (this.audiobookState?.active || this.audiobookState?.preview)
+      this.audiobook.leave();
+    return this._mediaIntent;
+  }
+  _updateBookMedia(state) {
+    if (navigator.mediaSession) {
+      if (state.active) {
+        navigator.mediaSession.metadata = new window.MediaMetadata({
+          title: state.book?.name || '听书',
+          artist: state.segment?.title || '',
+        });
+        navigator.mediaSession.playbackState =
+          state.phase === 'playing' ? 'playing' : 'paused';
+        navigator.mediaSession.setPositionState?.();
+      } else {
+        navigator.mediaSession.metadata = null;
+        navigator.mediaSession.playbackState = 'none';
+      }
+    }
+    if (isCreateTray)
+      ipcRenderer?.send(
+        'updateTrayPlayState',
+        state.phase === 'playing' || state.preview
+      );
+  }
+  mediaCommand(command) {
+    if (this.audiobookState?.preview && !this.audiobookState.active) {
+      if (command === 'pause' || command === 'toggle')
+        return this.audiobook.pause();
+      this.audiobook.leave();
+    }
+    if (this.audiobookState?.active) {
+      if (command === 'next' || command === 'previous')
+        return this.audiobook.jump(command === 'next' ? 1 : -1);
+      return this.audiobook[command]();
+    }
+    if (command === 'next') return this._playNextTrack(this.isPersonalFM);
+    if (command === 'previous') return this.playPrevTrack();
+    if (command === 'toggle') return this.playOrPause();
+    return this[command]();
   }
   _setPlaying(isPlaying) {
     this._playing = isPlaying;
@@ -382,6 +496,8 @@ export default class {
     }
   }
   _playAudioSource(source, autoplay = true) {
+    if (this.audiobookState?.active) return;
+    this._parkedAudio = null;
     Howler.unload();
     this._howler = new Howl({
       src: [source],
@@ -389,10 +505,17 @@ export default class {
       preload: true,
       format: ['mp3', 'flac', 'm4a', 'aac', 'ogg', 'wav'],
       onend: () => {
+        if (
+          this._howler !== audio ||
+          this.audiobookState?.active ||
+          this._parkedAudio === audio
+        )
+          return;
         this._syncPodcastProgress();
         this._nextTrackCallback();
       },
     });
+    const audio = this._howler;
     this._howler._xyzEid = this._currentTrack?.eid;
     this._howler.rate(this.isPodcast ? this.playbackRate : 1);
     if (this._currentTrack?.eid) {
@@ -405,7 +528,6 @@ export default class {
             : local ?? track.playbackProgress
         ) || 0;
       delete track._preferCloudProgress;
-      const audio = this._howler;
       audio.once('load', () => {
         if (this._howler !== audio || this._currentTrack !== track) return;
         const duration = audio.duration();
@@ -417,6 +539,12 @@ export default class {
       });
     }
     this._howler.on('loaderror', (_, errCode) => {
+      if (
+        this._howler !== audio ||
+        this.audiobookState?.active ||
+        this._parkedAudio === audio
+      )
+        return;
       // https://developer.mozilla.org/en-US/docs/Web/API/MediaError/code
       // code 3: MEDIA_ERR_DECODE
       if (errCode === 3) {
@@ -574,6 +702,7 @@ export default class {
     autoplay = true,
     ifUnplayableThen = UNPLAYABLE_CONDITION.PLAY_NEXT_TRACK
   ) {
+    if (autoplay) this._claimMusic();
     const request = (this._trackRequest || 0) + 1;
     this._trackRequest = request;
     if (this._currentTrack?.id !== id) this._syncPodcastProgress();
@@ -648,6 +777,8 @@ export default class {
   ) {
     const request = this._trackRequest;
     return this._getAudioSource(track).then(async source => {
+      if (request !== this._trackRequest || this.audiobookState?.active)
+        return false;
       if (track.eid) {
         const { xyzService, canSyncXyzProgress } = require('@/xyz/client');
         if (!track.localPodcast && canSyncXyzProgress()) {
@@ -728,29 +859,32 @@ export default class {
   _initMediaSession() {
     if ('mediaSession' in navigator) {
       navigator.mediaSession.setActionHandler('play', () => {
-        this.play();
+        this.mediaCommand('play');
       });
       navigator.mediaSession.setActionHandler('pause', () => {
-        this.pause();
+        this.mediaCommand('pause');
       });
       navigator.mediaSession.setActionHandler('previoustrack', () => {
-        this.playPrevTrack();
+        this.mediaCommand('previous');
       });
       navigator.mediaSession.setActionHandler('nexttrack', () => {
-        this._playNextTrack(this.isPersonalFM);
+        this.mediaCommand('next');
       });
       navigator.mediaSession.setActionHandler('stop', () => {
-        this.pause();
+        this.mediaCommand('pause');
       });
       navigator.mediaSession.setActionHandler('seekto', event => {
+        if (this.audiobookState?.active) return;
         this.seek(event.seekTime);
         this._updateMediaSessionPositionState();
       });
       navigator.mediaSession.setActionHandler('seekbackward', event => {
+        if (this.audiobookState?.active) return;
         this.seek(this.seek() - (event.seekOffset || 10));
         this._updateMediaSessionPositionState();
       });
       navigator.mediaSession.setActionHandler('seekforward', event => {
+        if (this.audiobookState?.active) return;
         this.seek(this.seek() + (event.seekOffset || 10));
         this._updateMediaSessionPositionState();
       });
@@ -809,6 +943,7 @@ export default class {
     });
   }
   _updateMediaSessionPositionState() {
+    if (this.audiobookState?.active) return;
     if ('mediaSession' in navigator === false) {
       return;
     }
@@ -899,6 +1034,7 @@ export default class {
     return true;
   }
   async playNextFMTrack() {
+    const intent = this._claimMusic();
     if (this._personalFMLoading) {
       return false;
     }
@@ -910,6 +1046,10 @@ export default class {
       let retryCount = 5;
       for (; retryCount >= 0; retryCount--) {
         result = await personalFM().catch(() => null);
+        if (intent !== this._mediaIntent) {
+          this._personalFMLoading = false;
+          return false;
+        }
         if (!result) {
           this._personalFMLoading = false;
           store.dispatch('showToast', 'personal fm timeout');
@@ -966,21 +1106,28 @@ export default class {
 
   pause() {
     this._syncPodcastProgress();
+    if (!this._howler?.playing()) return;
+    const audio = this._howler;
     this._howler?.fade(this.volume, 0, PLAY_PAUSE_FADE_DURATION);
 
     this._howler?.once('fade', () => {
-      this._howler?.pause();
+      if (this._howler !== audio || this.audiobookState?.active) return;
+      audio.pause();
       this._setPlaying(false);
       setTitle(null);
       this._pauseDiscordPresence(this._currentTrack);
     });
   }
   play() {
+    if (this.audiobookState?.active) return;
     if (this._howler?.playing()) return;
+    const audio = this._howler;
+    this._parkedAudio = null;
 
     this._howler?.play();
 
     this._howler?.once('play', () => {
+      if (this._howler !== audio || this.audiobookState?.active) return;
       this._howler?.fade(0, this.volume, PLAY_PAUSE_FADE_DURATION);
 
       // 播放时确保开启player.
@@ -1003,6 +1150,7 @@ export default class {
     });
   }
   playOrPause() {
+    if (this.audiobookState?.active) this._claimMusic();
     if (this._howler?.playing()) {
       this.pause();
     } else {
@@ -1057,30 +1205,38 @@ export default class {
     }
   }
   playAlbumByID(id, trackID = 'first') {
+    const intent = this._claimMusic();
     getAlbum(id).then(data => {
+      if (intent !== this._mediaIntent) return;
       let trackIDs = data.songs.map(t => t.id);
       this.replacePlaylist(trackIDs, id, 'album', trackID);
     });
   }
   playPlaylistByID(id, trackID = 'first', noCache = false) {
+    const intent = this._claimMusic();
     console.debug(
       `[debug][Player.js] playPlaylistByID 👉 id:${id} trackID:${trackID} noCache:${noCache}`
     );
     getPlaylistDetail(id, noCache).then(data => {
+      if (intent !== this._mediaIntent) return;
       let trackIDs = data.playlist.trackIds.map(t => t.id);
       this.replacePlaylist(trackIDs, id, 'playlist', trackID);
     });
   }
   playArtistByID(id, trackID = 'first') {
+    const intent = this._claimMusic();
     getArtist(id).then(data => {
+      if (intent !== this._mediaIntent) return;
       let trackIDs = data.hotSongs.map(t => t.id);
       this.replacePlaylist(trackIDs, id, 'artist', trackID);
     });
   }
   playPodcastByID(pid, trackID = 'first') {
+    const intent = this._claimMusic();
     const { xyzService } = require('@/xyz/client');
     const { adaptEpisodeToTrack } = require('@/xyz/adapter');
     xyzService.getEpisodeList({ pid, limit: 100, order: 'desc' }).then(res => {
+      if (intent !== this._mediaIntent) return;
       const episodes = res?.data || res || [];
       const adaptedTracks = episodes.map(item => adaptEpisodeToTrack(item));
       const trackIDs = adaptedTracks.map(t => t.id);
@@ -1159,12 +1315,14 @@ export default class {
     this._replaceCurrentTrack(id);
   }
   playIntelligenceListById(id, trackID = 'first', noCache = false) {
+    const intent = this._claimMusic();
     getPlaylistDetail(id, noCache).then(data => {
       const randomId = Math.floor(
         Math.random() * (data.playlist.trackIds.length + 1)
       );
       const songId = data.playlist.trackIds[randomId].id;
       intelligencePlaylist({ id: songId, pid: id }).then(result => {
+        if (intent !== this._mediaIntent) return;
         let trackIDs = result.data.map(t => t.id);
         this.replacePlaylist(trackIDs, id, 'playlist', trackID);
       });
@@ -1177,6 +1335,7 @@ export default class {
     }
   }
   playPersonalFM() {
+    this._claimMusic();
     this._isPersonalFM = true;
     if (this.currentTrackID !== this._personalFMTrack.id) {
       this._replaceCurrentTrack(this._personalFMTrack.id, true);

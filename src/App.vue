@@ -70,7 +70,10 @@ export default {
       );
     },
     enablePlayer() {
-      return this.player.enabled && this.$route.name !== 'lastfmCallback';
+      return (
+        (this.player.enabled || this.player.audiobookState?.active) &&
+        this.$route.name !== 'lastfmCallback'
+      );
     },
     showNavbar() {
       return this.$route.name !== 'lastfmCallback';
@@ -83,11 +86,18 @@ export default {
   },
   methods: {
     handleKeydown(e) {
+      if (e.defaultPrevented || e.repeat || e.isComposing) return;
       if (e.code === 'Space') {
-        if (e.target.tagName === 'INPUT') return false;
-        if (this.$route.name === 'mv') return false;
+        if (
+          e.target.isContentEditable ||
+          e.target.closest?.(
+            'input, textarea, select, button, a, [role="button"], [role="slider"]'
+          )
+        )
+          return;
+        if (this.$route.name === 'mv') return;
         e.preventDefault();
-        this.player.playOrPause();
+        this.player.mediaCommand('toggle');
       }
     },
     fetchData() {

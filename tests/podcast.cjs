@@ -182,6 +182,22 @@ async function main() {
     api.getTopList('fake-test-token', {}),
     error => error.status === 400
   );
+  await assert.rejects(
+    api.getPodcastDetail('fake-test-token', ''),
+    error => error.status === 400
+  );
+  await assert.rejects(
+    api.getEpisodeDetail('fake-test-token', undefined),
+    error => error.status === 400
+  );
+  await assert.rejects(
+    api.getUserProfile('fake-test-token', '   '),
+    error => error.status === 400
+  );
+  await assert.rejects(
+    api.search('fake-test-token'),
+    error => error.status === 400
+  );
   console.log(
     'PASS: ranking endpoint, current/legacy categories, invalid input and ordered episode adaptation'
   );
@@ -292,6 +308,12 @@ async function main() {
     }),
     /等待 30 秒/
   );
+  assert.doesNotMatch(
+    session.xyzErrorMessage({
+      response: { status: 429, headers: { 'retry-after': '0' } },
+    }),
+    /等待 0 秒/
+  );
   let discoveryCalls = 0;
   client.post = async url => {
     if (url === '/discovery') {
@@ -366,6 +388,17 @@ async function main() {
   await staleRefresh;
   assert.equal(session.getXyzToken(), 'new-account');
   assert.equal(session.canSyncXyzProgress(), true);
+  await assert.rejects(
+    responseError({
+      response: { status: 403 },
+      config: prepareRequest({ url: '/session/verify', headers: {} }),
+    })
+  );
+  assert.equal(
+    session.canSyncXyzProgress(),
+    true,
+    'auth-flow 403 must not pause active session cloud sync'
+  );
   await assert.rejects(
     responseError({
       response: { status: 403 },
@@ -476,6 +509,86 @@ async function main() {
   player._currentTrack = track;
   player.playbackRate = 1.5;
   assert.equal(rate, 1.5);
+
+  const race = Object.create(Player.prototype);
+  race._currentTrack = { id: 42 };
+  race._trackRequest = 1;
+  const queue = [42, 43];
+  race._list = queue;
+  race._howler = { pause() { this.paused = true; }, off() {} };
+  race._pauseDiscordPresence = () => {};
+  race._setPlaying = () => {};
+  let complete;
+  race._getAudioSource = () => new Promise(resolve => { complete = resolve; });
+  race._playAudioSource = () => assert.fail('stale source reclaimed playback');
+  const late = race._replaceCurrentTrackAudio(race._currentTrack, true, false);
+  race._yieldToAudiobook();
+  assert(race._howler.paused);
+  assert.strictEqual(race._list, queue);
+  race.audiobookState = { active: true };
+  let left = 0;
+  race.audiobook = { leave() { left++; race.audiobookState.active = false; }, jump(step) { return step; } };
+  assert.equal(race.mediaCommand('next'), 1);
+  race._claimMusic();
+  assert.equal(left, 1);
+  complete('https://example.test/late.mp3');
+  assert.equal(await late, false);
+  console.log('PASS: audiobook handoff preserves queue and rejects old music source');
+
+  const rateLimit = require('../src/xyz/rateLimit');
+  const now = 1700000000000;
+  assert.equal(
+    rateLimit.retryDeadline('999999', now),
+    now + rateLimit.maxCooldownMs,
+    'numeric Retry-After must be capped'
+  );
+  assert.equal(
+    rateLimit.retryDeadline(new Date(now + 86400000).toUTCString(), now),
+    now + rateLimit.maxCooldownMs,
+    'HTTP-date Retry-After must be capped'
+  );
+
+  const playList = load('src/utils/playList.js', {
+    '../router': { push() {} },
+    '../store/state': {
+      player: {
+        currentTrack: { localPodcast: true },
+        playlistSource: { type: 'podcast', id: 'https://example.test/feed.xml' },
+      },
+      data: { likedSongPlaylistID: 0 },
+    },
+    '@/api/playlist': {},
+    '@/utils/auth': {},
+  });
+  assert.equal(playList.getListSourcePath(), '/podcast?tab=rss');
+
+  const rss = load(
+    'src/xyz/rss.js',
+    { './adapter': adapter },
+    {
+      fetch: async () => ({
+        ok: true,
+        url: 'http://insecure.example/feed.xml',
+        body: { getReader: () => ({ read: async () => ({ done: true }) }) },
+      }),
+      AbortController,
+      TextDecoder,
+      setTimeout,
+      clearTimeout,
+    }
+  );
+  await assert.rejects(
+    rss.fetchPublicFeed('https://example.test/feed.xml'),
+    /非 HTTPS/
+  );
+  localStorage.setItem('public_podcast_feeds', JSON.stringify([{ key: 'bad' }]));
+  assert.equal(rss.findPublicEpisode('rss:missing'), null);
+  localStorage.setItem('xyz_progress_rss:ep1', '88');
+  localStorage.setItem('xyz_progress_time_rss:ep1', '123456');
+  rss.removePublicFeedProgress({ episodes: [{ eid: 'rss:ep1' }] });
+  assert.equal(localStorage.getItem('xyz_progress_rss:ep1'), null);
+  assert.equal(localStorage.getItem('xyz_progress_time_rss:ep1'), null);
+
   console.log(
     'PASS: audio ownership, local resume, podcast detection and music/podcast playback rates'
   );

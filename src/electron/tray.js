@@ -101,7 +101,8 @@ function createMenuTemplate(win, store) {
       icon: createMenuIcon('exit', iconTheme),
       accelerator: 'CmdOrCtrl+W',
       click: () => {
-        app.exit();
+        if (process.platform === 'win32') app.quit();
+        else app.exit();
       },
     },
   ];

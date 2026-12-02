@@ -249,9 +249,11 @@ export default {
         }
       } catch (err) {
         this.errorMessage =
-          err.response?.data?.error?.message ||
-          err.response?.data?.message ||
-          '验证码错误或登录失效';
+          err.response?.status === 401
+            ? err.response?.data?.error?.message ||
+              err.response?.data?.message ||
+              '验证码错误或登录失效'
+            : xyzErrorMessage(err);
       } finally {
         this.loading = false;
       }

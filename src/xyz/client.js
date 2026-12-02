@@ -137,7 +137,11 @@ export function xyzErrorMessage(error) {
     return '小宇宙访问受限，自动进度同步已暂停；本地进度不受影响';
   if (status === 429) {
     const retryAfter = error.response.headers?.['retry-after'];
-    if (typeof retryAfter === 'string' && /^\d{1,9}$/.test(retryAfter)) {
+    if (
+      typeof retryAfter === 'string' &&
+      /^\d{1,9}$/.test(retryAfter) &&
+      Number(retryAfter) > 0
+    ) {
       return `请求过于频繁，请至少等待 ${Number(retryAfter)} 秒后再试`;
     }
     return '请求过于频繁，请稍后再试';
@@ -180,7 +184,11 @@ client.interceptors.response.use(
   async err => {
     const config = err.config;
     const verificationRequired = requiresVerification(err);
+    const isAuthFlow = ['/login', '/sendCode', '/session/verify'].includes(
+      config?.url
+    );
     if (
+      !isAuthFlow &&
       config?._xyzSessionVersion === sessionVersion &&
       (err.response?.status === 403 || verificationRequired)
     ) {
